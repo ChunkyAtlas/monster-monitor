@@ -1,8 +1,20 @@
 package com.monstermonitor;
 
+import com.monstermonitor.data.MonsterMonitorLogger;
+import com.monstermonitor.data.NpcData;
+import com.monstermonitor.menus.MonsterMonitorMenuHandler;
+import com.monstermonitor.tracking.DeathTracker;
+import com.monstermonitor.ui.MonsterMonitorOverlay;
+import com.monstermonitor.ui.MonsterMonitorPanel;
+import com.monstermonitor.ui.MonsterMonitorPopup;
+
 import com.google.inject.Provides;
+import lombok.Getter;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
+import net.runelite.api.GameState;
+import net.runelite.api.Player;
+import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
@@ -20,13 +32,19 @@ import javax.inject.Inject;
 import javax.swing.*;
 import java.awt.*;
 import java.awt.image.BufferedImage;
+import java.util.Collections;
 import java.util.List;
-import java.util.stream.Collectors;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 @PluginDescriptor(
         name = "Monster Monitor",
+        internalName = "monster-monitor",
+        legacyDataDirectory = "monstermonitor",
         description = "Tracks NPC kills and allows setting kill limits",
-        tags = {"npc", "kill", "limit, mm"}
+        tags = {"npc", "kill", "limit", "mm"}
 )
 public class MonsterMonitorPlugin extends Plugin
 {
@@ -67,9 +85,16 @@ public class MonsterMonitorPlugin extends Plugin
     private MonsterMonitorPopup popup;
 
     @Inject
-    private SpecialNpcTracker specialNpcTracker;
+    private ConfigManager configManager;
+
     private NavigationButton navButton;
-    private boolean initialized = false;
+    private volatile boolean initialized;
+    private volatile boolean running;
+    private String playerName;
+    @Getter
+    private volatile int sessionId;
+    private boolean overlayVisible;
+    private final AtomicBoolean uiUpdatePending = new AtomicBoolean();
 
     @Provides
     MonsterMonitorConfig provideConfig(ConfigManager configManager)
@@ -77,13 +102,11 @@ public class MonsterMonitorPlugin extends Plugin
         return configManager.getConfig(MonsterMonitorConfig.class);
     }
 
-    @Inject
-    private ConfigManager configManager;
-
     public void resetProgressBarColors() {
-        configManager.setConfiguration("monster monitor", "progressBarStartColor", new Color(139, 0, 0));
-        configManager.setConfiguration("monster monitor", "progressBarMidColor", new Color(204, 102, 0));
-        configManager.setConfiguration("monster monitor", "progressBarEndColor", new Color(0, 128, 0));
+        configManager.unsetConfiguration("monster monitor", "progressBarStartColor");
+        configManager.unsetConfiguration("monster monitor", "progressBarMidColor");
+        configManager.unsetConfiguration("monster monitor", "progressBarEndColor");
+        configManager.unsetConfiguration("monster monitor", "resetProgressBarColors");
         updateUI();
     }
 
@@ -93,13 +116,10 @@ public class MonsterMonitorPlugin extends Plugin
     @Override
     protected void startUp() throws Exception
     {
-        // Ensure the logger is initialized once the player is loaded.
-        clientThread.invoke(() -> {
-            if (client.getLocalPlayer() != null)
-            {
-                logger.initialize();
-            }
-        });
+        running = true;
+        eventBus.register(deathTracker);
+        eventBus.register(menuHandler);
+        eventBus.register(popup);
 
         // Load the plugin icon and create a navigation button.
         final BufferedImage icon = ImageUtil.loadImageResource(getClass(), "/net/runelite/client/plugins/MonsterMonitor/icon.png");
@@ -109,11 +129,13 @@ public class MonsterMonitorPlugin extends Plugin
                 .panel(panel)
                 .build();
         clientToolbar.addNavigation(navButton);
-        updateOverlayVisibility();
-
-        // Register DeathTracker and menu handler for event handling.
-        eventBus.register(deathTracker);
-        eventBus.register(menuHandler);
+        clientThread.invoke(() -> {
+            if (running) {
+                deathTracker.reset();
+                popup.startUpPopup();
+                initializePlayer();
+            }
+        });
     }
 
     /**
@@ -122,62 +144,92 @@ public class MonsterMonitorPlugin extends Plugin
     @Override
     protected void shutDown() throws Exception
     {
-        overlayManager.remove(overlay);
-        clientToolbar.removeNavigation(navButton);
-
-        // Unregister DeathTracker and menu handler to stop event handling.
+        running = false;
+        initialized = false;
+        sessionId++;
+        playerName = null;
         eventBus.unregister(deathTracker);
         eventBus.unregister(menuHandler);
-
-        // Unregister SpecialNpcTracker
-        eventBus.unregister(specialNpcTracker);
-        specialNpcTracker.shutdown();
-
-        // Unregister MonsterMonitorPopup
-        if (popup != null) {
+        eventBus.unregister(popup);
+        overlayManager.remove(overlay);
+        overlayVisible = false;
+        overlay.updateOverlayData(Collections.emptyList());
+        clientToolbar.removeNavigation(navButton);
+        clientThread.invoke(() -> {
+            deathTracker.reset();
             popup.shutdownPopup();
-        }
-
-        // Save the current log state if the logger was initialized.
-        if (logger != null && initialized)
-        {
-            logger.saveLog();
-        }
-        initialized = false;
+        });
+        logger.close();
     }
 
-    /**
-     * Handles the game tick event to initialize components if needed.
-     */
     @Subscribe
+    public void onGameStateChanged(GameStateChanged event)
+    {
+        if (event.getGameState() == GameState.LOGIN_SCREEN) {
+            initialized = false;
+            sessionId++;
+            playerName = null;
+            deathTracker.reset();
+            popup.shutdownPopup();
+            logger.close();
+            SwingUtilities.invokeLater(panel::resetSession);
+            updateUI();
+        } else if (event.getGameState() == GameState.HOPPING) {
+            deathTracker.reset();
+            popup.shutdownPopup();
+        } else if (event.getGameState() == GameState.LOGGED_IN) {
+            popup.startUpPopup();
+            initializePlayer();
+        }
+    }
+
+    @Subscribe(priority = 1)
     public void onGameTick(GameTick event)
     {
-        // Initialize logger and UI elements if not yet initialized.
-        if (!initialized && client.getLocalPlayer() != null)
-        {
-            logger.initialize();
-            logger.loadLog();
-            SwingUtilities.invokeLater(() -> {
-                updateOverlay();
-                updateOverlayVisibility();
-                panel.updatePanel();
-            });
-            initialized = true;
+        initializePlayer();
+    }
+
+    private void initializePlayer() {
+        Player localPlayer = client.getLocalPlayer();
+        if (!running || localPlayer == null || localPlayer.getName() == null) {
+            return;
         }
+        String name = localPlayer.getName();
+        if (initialized && name.equals(playerName)) {
+            return;
+        }
+
+        initialized = false;
+        sessionId++;
+        deathTracker.reset();
+        popup.shutdownPopup();
+        int expectedSession = sessionId;
+        logger.initialize(this::getPluginDirectory, name).thenRun(() -> {
+            if (running && expectedSession == sessionId) {
+                updateUI();
+            }
+        });
+        playerName = name;
+        initialized = true;
+        popup.startUpPopup();
+        SwingUtilities.invokeLater(panel::resetSession);
+        updateUI();
     }
 
     /**
      * Logs a death for a specific NPC and updates the UI accordingly.
-     *
-     * @param npcName The name of the NPC to log the death for.
      */
     public void logDeath(String npcName)
     {
-        if (initialized)
+        if (running && initialized)
         {
-            logger.logDeath(npcName);
-            updateUI();
-            checkKillLimit(npcName);
+            int expectedSession = sessionId;
+            logger.logDeath(npcName).thenAccept(npcData -> clientThread.invoke(() -> {
+                if (npcData != null && running && initialized && expectedSession == sessionId) {
+                    updateUI();
+                    checkKillLimit(npcData);
+                }
+            }));
         }
     }
 
@@ -186,176 +238,123 @@ public class MonsterMonitorPlugin extends Plugin
      */
     public void updateUI()
     {
-        if (initialized)
+        if (running && uiUpdatePending.compareAndSet(false, true))
         {
             SwingUtilities.invokeLater(() -> {
-                updateOverlay();
-                panel.updatePanel();
+                uiUpdatePending.set(false);
+                if (running) {
+                    updateOverlay();
+                    panel.updatePanel();
+                }
             });
         }
     }
 
     /**
-     * Checks if a kill limit has been reached for a specific NPC and sends notifications.
-     *
-     * @param npcName The name of the NPC to check the kill limit for.
+     * Checks whether this kill reached a limit and sends one notification.
      */
-    private void checkKillLimit(String npcName)
+    private void checkKillLimit(NpcData npcData)
     {
-        if (!initialized)
+        if (!npcData.isLimitSet() || npcData.getKillLimit() <= 0
+                || npcData.getKillCountForLimit() != npcData.getKillLimit()
+                || !npcData.isNotifyOnLimit() || !config.notifyOnLimit())
         {
             return;
         }
 
-        NpcData npcData = logger.getNpcLog().get(npcName);
-        if (npcData == null)
-        {
-            return;
+        if (config.enableSoundAlerts()) {
+            Toolkit.getDefaultToolkit().beep();
         }
-
-        int killLimit = npcData.getKillLimit();
-        int killCountForLimit = npcData.getKillCountForLimit();
-
-        // If the kill limit is reached, notify the player.
-        if (killLimit > 0 && killCountForLimit >= killLimit && npcData.isNotifyOnLimit())
-        {
-            if (config.notifyOnLimit())
-            {
-                // Play a sound if enabled.
-                if (config.enableSoundAlerts())
-                {
-                    Toolkit.getDefaultToolkit().beep();
-                }
-                // Display a chat message if enabled.
-                if (config.showChatNotifications())
-                {
-                    String message = "<col=ff0000>" + config.customNotificationMessage().replace("{npc}", npcName) + "</col>";
-                    client.addChatMessage(ChatMessageType.GAMEMESSAGE, "", message, null);
-                }
-
-                if (config.showPopup()) {
-                    popup.showPopup(npcName);
-                }
-            }
+        if (config.showChatNotifications()) {
+            String message = "<col=ff0000>" + config.customNotificationMessage().replace("{npc}", npcData.getNpcName()) + "</col>";
+            client.addChatMessage(ChatMessageType.GAMEMESSAGE, "", message, null);
+        }
+        if (config.showPopup()) {
+            popup.showPopup(npcData.getNpcName());
         }
     }
 
     /**
      * Retrieves the list of tracked NPCs.
-     *
-     * @return A list of tracked NPC data.
      */
     public List<NpcData> getTrackedNpcs()
     {
-        return logger.getNpcLog().values().stream().collect(Collectors.toList());
+        return logger.getNpcs();
     }
 
-    /**
-     * Updates the overlay with the current list of tracked NPCs.
-     * Only displays NPCs that have a set kill limit.
-     */
     public void updateOverlay() {
-        List<NpcData> filteredNpcs = getTrackedNpcs().stream()
-                .filter(npcData -> npcData.isLimitSet() && !npcData.isIgnored())
-                .collect(Collectors.toList());
-
-        overlay.updateOverlayData(filteredNpcs);
+        boolean hasGoals = overlay.updateOverlayData(getTrackedNpcs());
+        boolean visible = running && initialized && config.showOverlay() && hasGoals;
+        if (visible != overlayVisible) {
+            if (visible) {
+                overlayManager.add(overlay);
+            } else {
+                overlayManager.remove(overlay);
+            }
+            overlayVisible = visible;
+        }
     }
 
-    /**
-     * Updates the visibility of the overlay based on user settings and tracked NPCs.
-     */
-    public void updateOverlayVisibility() {
-        // Check if there are any tracked NPCs with a set kill limit.
-        boolean hasKillLimitSet = logger.getNpcLog().values().stream()
-                .anyMatch(npcData -> npcData.isLimitSet() && !npcData.isIgnored());
+    public void updateNpcData(String npcName, Consumer<NpcData> update) {
+        mutateLog(() -> logger.updateNpcData(npcName, update));
+    }
 
-        // Only show the overlay if enabled in the config and at least one kill limit is set.
-        if (hasKillLimitSet && config.showOverlay()) {
-            overlayManager.add(overlay);
-        } else {
-            overlayManager.remove(overlay);
-        }
+    public void removeNpcFromLog(String npcName) {
+        mutateLog(() -> logger.removeNpcFromLog(npcName));
+    }
+
+    private void mutateLog(Supplier<CompletableFuture<Void>> change) {
+        int expectedSession = sessionId;
+        clientThread.invoke(() -> {
+            if (running && initialized && expectedSession == sessionId) {
+                change.get().thenRun(() -> {
+                    if (running && expectedSession == sessionId) {
+                        updateUI();
+                    }
+                });
+            }
+        });
     }
 
     /**
      * Sets the specified NPC to be monitored with a given kill limit.
-     * If the limit is zero, it is considered as having no limit.
-     *
-     * @param npcName The name of the NPC to monitor.
-     * @param killLimit The kill limit to set.
      */
     public void setNpcToMonitor(String npcName, int killLimit) {
-        NpcData npcData = logger.getNpcLog().computeIfAbsent(npcName, NpcData::new);
-        boolean limitChanged = npcData.getKillLimit() != killLimit; // Check if limit changed
-
-        npcData.setKillLimit(killLimit);
-        npcData.setLimitSet(true); // Ensure the limit is set
-        npcData.setIgnored(false); // Ensure the NPC is not ignored
-        npcData.resetKillCountForLimit(); // Reset progress towards the limit if changed
-
-        if (limitChanged) {
-            checkKillLimit(npcName);
+        if (killLimit < 0) {
+            return;
         }
-
-        // Update the logger with the new NPC data and refresh the UI.
-        logger.updateNpcData(npcData);
-        SwingUtilities.invokeLater(() -> panel.updatePanel()); // Update the panel to reflect the checkbox state
-        updateOverlayVisibility();
+        updateNpcData(npcName, npcData -> {
+            if (!npcData.isLimitSet() || npcData.getKillLimit() != killLimit) {
+                npcData.resetKillCountForLimit();
+            }
+            npcData.setKillLimit(killLimit);
+            npcData.setLimitSet(true);
+            npcData.setIgnored(false);
+        });
     }
 
     /**
      * Sets the specified NPC to be ignored, preventing it from being tracked.
-     *
-     * @param npcName The name of the NPC to ignore.
      */
     public void setNpcToIgnore(String npcName) {
-        NpcData npcData = logger.getNpcLog().computeIfAbsent(npcName, NpcData::new);
-
-        npcData.setIgnored(true);
-        npcData.setLimitSet(false);
-        npcData.setKillLimit(0);
-        npcData.resetKillCountForLimit();
-
-        // Update the logger with the new NPC data and refresh the UI.
-        logger.updateNpcData(npcData);
-        updateUI();
-        updateOverlayVisibility();
+        updateNpcData(npcName, npcData -> {
+            npcData.setIgnored(true);
+            npcData.setLimitSet(false);
+            npcData.setKillLimit(0);
+            npcData.resetKillCountForLimit();
+        });
     }
 
-    /**
-     * Handles changes in the plugin's configuration settings.
-     *
-     * @param event The configuration change event.
-     */
     @Subscribe
     public void onConfigChanged(ConfigChanged event)
     {
-        // Ensure the config change is related to the "monster monitor" plugin.
-        if (!event.getGroup().equals("monster monitor")) {
+        if (!"monster monitor".equals(event.getGroup())) {
             return;
         }
-
-        // Respond to specific configuration changes.
-        switch (event.getKey()) {
-            case "showOverlay":
-            case "showTitle":
-            case "showRightClickMenuEntries":
-                updateOverlayVisibility();
-                break;
-            case "notifyOnLimit":
-            case "showChatNotifications":
-            case "customNotificationMessage":
-            case "enableSoundAlerts":
-            case "progressBarStartColor":
-            case "progressBarMidColor":
-            case "progressBarEndColor":
-            case "showPopup":
-                updateUI();
-                break;
-            case "resetProgressBarColors":
-                resetProgressBarColors();
-                break;
+        if ("resetProgressBarColors".equals(event.getKey()) && Boolean.parseBoolean(event.getNewValue())) {
+            resetProgressBarColors();
+        } else {
+            updateUI();
         }
     }
 }

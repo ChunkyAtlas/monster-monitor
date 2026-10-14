@@ -3,7 +3,8 @@ package com.monstermonitor;
 import net.runelite.client.config.Config;
 import net.runelite.client.config.ConfigGroup;
 import net.runelite.client.config.ConfigItem;
-import java.awt.*;
+import net.runelite.client.config.ConfigSection;
+import java.awt.Color;
 
 /**
  * The MonsterMonitorConfig interface defines the configuration options for Monster Monitor.
@@ -13,6 +14,13 @@ import java.awt.*;
 @ConfigGroup("monster monitor")
 public interface MonsterMonitorConfig extends Config {
 
+    @ConfigSection(
+            name = "Display & Menus",
+            description = "Configure the overlay and NPC right-click options.",
+            position = 0
+    )
+    String displaySection = "displaySection";
+
     /**
      * Configures whether the Monster Monitor overlay should be displayed.
      *
@@ -21,66 +29,23 @@ public interface MonsterMonitorConfig extends Config {
     @ConfigItem(
             keyName = "showOverlay",
             name = "Show Overlay",
-            description = "Toggle to display or hide the Monster Monitor overlay"
+            description = "Toggle to display or hide the Monster Monitor overlay",
+            position = 0,
+            section = displaySection
     )
     default boolean showOverlay() {
         return true; // Default to showing the overlay
     }
 
-    /**
-     * Configures whether a notification should be sent when a kill limit is reached.
-     *
-     * @return true if notifications should be sent when the kill limit is reached, false otherwise
-     */
     @ConfigItem(
-            keyName = "notifyOnLimit",
-            name = "Notify on Kill Limit",
-            description = "Send a notification when the kill limit is reached"
+            keyName = "showTitle",
+            name = "Show Overlay Title",
+            description = "Toggle the display of the overlay title",
+            position = 1,
+            section = displaySection
     )
-    default boolean notifyOnLimit() {
-        return true;  // Default to notifying when the kill limit is reached
-    }
-
-    /**
-     * Configures whether chat notifications should be shown when kill limits are reached.
-     *
-     * @return true if chat notifications should be shown, false otherwise
-     */
-    @ConfigItem(
-            keyName = "showChatNotifications",
-            name = "Show Chat Notifications",
-            description = "Show notifications about reaching kill limits in the chat window."
-    )
-    default boolean showChatNotifications() {
-        return true; // Default to showing chat notifications
-    }
-
-    /**
-     * Configures the custom notification message displayed when a kill limit is reached.
-     *
-     * @return the custom notification message
-     */
-    @ConfigItem(
-            keyName = "customNotificationMessage",
-            name = "Custom Notification Message",
-            description = "Lets you personalize the message displayed when a kill limit is reached. add {npc} for npc name"
-    )
-    default String customNotificationMessage() {
-        return "Kill limit reached for {npc}"; // Default message
-    }
-
-    /**
-     * Configures whether sound alerts should be enabled for notifications.
-     *
-     * @return true if sound alerts should be enabled, false otherwise
-     */
-    @ConfigItem(
-            keyName = "enableSoundAlerts",
-            name = "Enable Sound Alerts",
-            description = "Enable sound alerts for notifications."
-    )
-    default boolean enableSoundAlerts() {
-        return true; // Default to enabling sound alerts
+    default boolean showTitle() {
+        return true;
     }
 
     /**
@@ -91,20 +56,21 @@ public interface MonsterMonitorConfig extends Config {
     @ConfigItem(
             keyName = "showRightClickMenuEntries",
             name = "Show Right-Click Menu Entries",
-            description = "Toggle to show or hide the right-click menu entries for NPCs."
+            description = "Toggle to show or hide the right-click menu entries for NPCs.",
+            position = 2,
+            section = displaySection
     )
     default boolean showRightClickMenuEntries() {
         return true; // Default to showing right-click menu entries
     }
 
-    @ConfigItem(
-            keyName = "showTitle",
-            name = "Show Overlay Title",
-            description = "Toggle the display of the overlay title"
+    @ConfigSection(
+            name = "Progress Bar Colors",
+            description = "Configure the progress bar gradient.",
+            position = 1
     )
-    default boolean showTitle() {
-        return true;
-    }
+    String progressBarColorsSection = "progressBarColorsSection";
+
     /**
      * Configures the colors for the progress bar.
      *
@@ -112,9 +78,10 @@ public interface MonsterMonitorConfig extends Config {
      */
     @ConfigItem(
             keyName = "progressBarStartColor",
-            name = "Progress Bar Start Color",
+            name = "Start Color",
             description = "Select the color for the start of the progress bar.",
-            position = 4
+            position = 0,
+            section = progressBarColorsSection
     )
     default Color progressBarStartColor() {
         return new Color(139, 0, 0); // Dark red
@@ -127,9 +94,10 @@ public interface MonsterMonitorConfig extends Config {
      */
     @ConfigItem(
             keyName = "progressBarMidColor",
-            name = "Progress Bar Midpoint Color",
+            name = "Midpoint Color",
             description = "Select the color for the midpoint of the progress bar.",
-            position = 5
+            position = 1,
+            section = progressBarColorsSection
     )
     default Color progressBarMidColor() {
         return new Color(204, 102, 0); // Dark orange
@@ -142,24 +110,66 @@ public interface MonsterMonitorConfig extends Config {
      */
     @ConfigItem(
             keyName = "progressBarEndColor",
-            name = "Progress Bar End Color",
+            name = "End Color",
             description = "Select the color for the end of the progress bar.",
-            position = 6
+            position = 2,
+            section = progressBarColorsSection
     )
     default Color progressBarEndColor() {
         return new Color(0, 128, 0); // Dark green
     }
+
     /**
-     * Adds a button to reset progress bar colors to their default values.
+     * Resets progress bar colors to their default values when toggled.
      */
     @ConfigItem(
             keyName = "resetProgressBarColors",
             name = "Reset Colors",
-            description = "Click to reset all progress bar colors to their default values.",
-            position = 10
+            description = "Toggle to reset all progress bar colors to their default values.",
+            position = 3,
+            section = progressBarColorsSection
     )
-    default Button resetProgressBarColors() {
-        return new Button("Reset Colors");
+    default boolean resetProgressBarColors() {
+        return false;
+    }
+
+    @ConfigSection(
+            name = "Notifications",
+            description = "Configure notifications when an NPC kill limit is reached.",
+            position = 2
+    )
+    String notificationsSection = "notificationsSection";
+
+    /**
+     * Configures whether a notification should be sent when a kill limit is reached.
+     *
+     * @return true if notifications should be sent when the kill limit is reached, false otherwise
+     */
+    @ConfigItem(
+            keyName = "notifyOnLimit",
+            name = "Enable Notifications",
+            description = "Notify when a kill limit is reached. Also requires Notify to be enabled for that NPC.",
+            position = 0,
+            section = notificationsSection
+    )
+    default boolean notifyOnLimit() {
+        return true;
+    }
+
+    /**
+     * Configures whether chat notifications should be shown when kill limits are reached.
+     *
+     * @return true if chat notifications should be shown, false otherwise
+     */
+    @ConfigItem(
+            keyName = "showChatNotifications",
+            name = "Chat Messages",
+            description = "Show notifications about reaching kill limits in the chat window.",
+            position = 1,
+            section = notificationsSection
+    )
+    default boolean showChatNotifications() {
+        return true; // Default to showing chat notifications
     }
 
     /**
@@ -170,9 +180,44 @@ public interface MonsterMonitorConfig extends Config {
     @ConfigItem(
             keyName = "showPopup",
             name = "Show Popup",
-            description = "Display a popup when the kill limit is reached"
+            description = "Display a popup when the kill limit is reached",
+            position = 2,
+            section = notificationsSection
     )
     default boolean showPopup() {
         return true;
     }
+
+    /**
+     * Configures whether sound alerts should be enabled for notifications.
+     *
+     * @return true if sound alerts should be enabled, false otherwise
+     */
+    @ConfigItem(
+            keyName = "enableSoundAlerts",
+            name = "Sound Alerts",
+            description = "Enable sound alerts for notifications.",
+            position = 3,
+            section = notificationsSection
+    )
+    default boolean enableSoundAlerts() {
+        return true; // Default to enabling sound alerts
+    }
+
+    /**
+     * Configures the custom notification message displayed when a kill limit is reached.
+     *
+     * @return the custom notification message
+     */
+    @ConfigItem(
+            keyName = "customNotificationMessage",
+            name = "Custom Message",
+            description = "Message shown in chat when a kill limit is reached. Use {npc} for the NPC name.",
+            position = 4,
+            section = notificationsSection
+    )
+    default String customNotificationMessage() {
+        return "Kill limit reached for {npc}"; // Default message
+    }
+
 }

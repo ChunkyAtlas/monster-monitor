@@ -1,4 +1,4 @@
-package com.monstermonitor;
+package com.monstermonitor.data;
 
 import lombok.Getter;
 import lombok.Setter;
@@ -33,12 +33,12 @@ public class NpcData
     public NpcData(String npcName)
     {
         this.npcName = npcName;
-        this.totalKillCount = 0;
-        this.killCountForLimit = 0;
-        this.killLimit = 0; // No limit by default
-        this.limitSet = false; // Default to not set
-        this.notifyOnLimit = false; // Default to not notify
-        this.ignored = false; // Default to not ignored (tracked)
+    }
+
+    public NpcData(NpcData other)
+    {
+        this(other.npcName, other.totalKillCount, other.killCountForLimit, other.killLimit,
+                other.limitSet, other.notifyOnLimit, other.ignored);
     }
 
     /**
@@ -55,17 +55,6 @@ public class NpcData
     }
 
     /**
-     * Reset the total kill count and progress towards the limit.
-     * This method is used to reset the tracking data for the NPC, typically when the player
-     * wants to restart the tracking from zero.
-     */
-    public void resetKillCount()
-    {
-        this.totalKillCount = 0;
-        this.killCountForLimit = 0;
-    }
-
-    /**
      * Reset only the progress towards the limit.
      * This method resets the kill count related to the limit while retaining the total kills.
      * Useful when the player wants to set a new limit but retain overall kill history.
@@ -75,14 +64,4 @@ public class NpcData
         this.killCountForLimit = 0;
     }
 
-    /**
-     * Checks if the NPC should be tracked in the overlay based on its ignored state.
-     * This is useful for ensuring ignored NPCs don't appear in the monitoring section.
-     *
-     * @return true if the NPC should be tracked, false if it is ignored.
-     */
-    public boolean isTrackable()
-    {
-        return !ignored;
-    }
 }

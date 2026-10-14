@@ -1,7 +1,12 @@
-package com.monstermonitor;
+package com.monstermonitor.ui;
 
+import com.monstermonitor.MonsterMonitorPlugin;
+import com.monstermonitor.data.NpcData;
+
+import lombok.Getter;
 import javax.swing.*;
 import java.awt.*;
+import java.util.function.Consumer;
 
 /**
  * Represents a UI component (box) in Monster Monitor that displays information
@@ -11,14 +16,19 @@ import java.awt.*;
  */
 public class MonsterMonitorBox extends JPanel
 {
+    private static final Font OPTION_FONT = new Font("SansSerif", Font.BOLD, 11);
     private final MonsterMonitorPlugin plugin;
+    @Getter
     private final NpcData npcData;
-    private boolean optionsVisible; // Tracks whether the dropdown is open
+    private final int sessionId;
+    @Getter
+    private boolean dropdownVisible;
     private final JPanel optionsPanel;
     private JButton toggleButton;
     private JCheckBox setLimitCheckbox;
     private JSpinner limitSpinner;
     private JCheckBox notifyCheckbox;
+    private boolean updatingControls;
 
     /**
      * Constructs the MonsterMonitorBox component and initializes its UI elements.
@@ -31,7 +41,8 @@ public class MonsterMonitorBox extends JPanel
     {
         this.plugin = plugin;
         this.npcData = npcData;
-        this.optionsVisible = initialDropdownState;
+        this.sessionId = plugin.getSessionId();
+        this.dropdownVisible = initialDropdownState;
 
         setLayout(new BorderLayout());
         setBackground(new Color(60, 60, 60));
@@ -42,12 +53,11 @@ public class MonsterMonitorBox extends JPanel
 
         // Create the options panel
         optionsPanel = createOptionsPanel();
-        if (optionsVisible) {
+        if (dropdownVisible) {
             add(optionsPanel, BorderLayout.SOUTH);
         }
 
         // Set the initial state of the checkbox and other UI elements
-        refreshUI();
         updateOptionStateBasedOnIgnored();
     }
 
@@ -73,35 +83,15 @@ public class MonsterMonitorBox extends JPanel
      */
     private JButton createToggleButton()
     {
-        toggleButton = new JButton(optionsVisible ? "▲" : "▼");
+        toggleButton = new JButton(dropdownVisible ? "▲" : "▼");
         toggleButton.setPreferredSize(new Dimension(16, 16));
         toggleButton.setBorder(BorderFactory.createEmptyBorder());
         toggleButton.setContentAreaFilled(false);
         toggleButton.setFocusPainted(false);
         toggleButton.setForeground(new Color(200, 150, 0));
 
-        toggleButton.addActionListener(e -> toggleOptionsVisibility());
+        toggleButton.addActionListener(e -> setDropdownVisible(!dropdownVisible));
         return toggleButton;
-    }
-
-    /**
-     * Toggles the visibility of the options panel (dropdown) in the NPC box.
-     * Expands or collapses the options panel and updates the toggle button text.
-     */
-    private void toggleOptionsVisibility() {
-        SwingUtilities.invokeLater(() -> {
-            if (optionsVisible) {
-                remove(optionsPanel);
-                toggleButton.setText("▼");
-            } else {
-                add(optionsPanel, BorderLayout.SOUTH);
-                toggleButton.setText("▲");
-            }
-            optionsVisible = !optionsVisible;
-            revalidate();
-            getParent().revalidate();
-            getParent().repaint();
-        });
     }
 
     /**
@@ -144,11 +134,7 @@ public class MonsterMonitorBox extends JPanel
      */
     private JCheckBox createSetLimitCheckbox()
     {
-        JCheckBox checkBox = new JCheckBox("Set Limit");
-        checkBox.setForeground(Color.LIGHT_GRAY);
-        checkBox.setBackground(new Color(60, 60, 60));
-        checkBox.setFont(new Font("SansSerif", Font.BOLD, 11));
-        checkBox.setSelected(npcData.isLimitSet());
+        JCheckBox checkBox = createCheckbox("Set Limit", npcData.isLimitSet());
         checkBox.addActionListener(e -> handleSetLimitCheckbox());
         return checkBox;
     }
@@ -160,24 +146,16 @@ public class MonsterMonitorBox extends JPanel
      */
     private JSpinner createLimitSpinner()
     {
-        JSpinner spinner = new JSpinner(new SpinnerNumberModel(npcData.getKillLimit(), 0, 9999999, 1)) {
-            @Override
-            public Dimension getPreferredSize() {
-                return new Dimension(70, 20);
-            }
-
-            @Override
-            public Dimension getMaximumSize() {
-                return new Dimension(90, 20);
-            }
-        };
-        spinner.setEnabled(npcData.isLimitSet());
-        spinner.setFont(new Font("SansSerif", Font.BOLD, 11));
+        JSpinner spinner = new JSpinner(new SpinnerNumberModel(npcData.getKillLimit(), 0, Integer.MAX_VALUE, 1));
+        spinner.setPreferredSize(new Dimension(70, 20));
+        spinner.setMaximumSize(new Dimension(90, 20));
+        spinner.setFont(OPTION_FONT);
         spinner.addChangeListener(e -> {
+            if (updatingControls) {
+                return;
+            }
             int limit = (Integer) spinner.getValue();
-            npcData.setKillLimit(limit);
-            plugin.logger.updateNpcData(npcData);
-            plugin.updateOverlay();
+            updateNpcData(data -> data.setKillLimit(limit));
         });
         return spinner;
     }
@@ -189,16 +167,19 @@ public class MonsterMonitorBox extends JPanel
      */
     private JCheckBox createNotifyCheckbox()
     {
-        JCheckBox checkBox = new JCheckBox("Notify");
+        JCheckBox checkBox = createCheckbox("Notify", npcData.isNotifyOnLimit());
+        checkBox.addActionListener(e -> {
+            boolean notify = checkBox.isSelected();
+            updateNpcData(data -> data.setNotifyOnLimit(notify));
+        });
+        return checkBox;
+    }
+
+    private JCheckBox createCheckbox(String text, boolean selected) {
+        JCheckBox checkBox = new JCheckBox(text, selected);
         checkBox.setForeground(Color.LIGHT_GRAY);
         checkBox.setBackground(new Color(60, 60, 60));
-        checkBox.setFont(new Font("SansSerif", Font.BOLD, 11));
-        checkBox.setSelected(npcData.isNotifyOnLimit());
-        checkBox.setEnabled(npcData.isLimitSet());
-        checkBox.addActionListener(e -> {
-            npcData.setNotifyOnLimit(checkBox.isSelected());
-            plugin.logger.updateNpcData(npcData);
-        });
+        checkBox.setFont(OPTION_FONT);
         return checkBox;
     }
 
@@ -208,84 +189,66 @@ public class MonsterMonitorBox extends JPanel
     private void handleSetLimitCheckbox()
     {
         boolean isChecked = setLimitCheckbox.isSelected();
-        npcData.setLimitSet(isChecked);
         limitSpinner.setEnabled(isChecked);
         notifyCheckbox.setEnabled(isChecked);
 
+        updatingControls = true;
         if (!isChecked) {
-            npcData.setKillLimit(0); // Clear the limit when unchecked
             limitSpinner.setValue(0); // Reset the spinner to 0
             notifyCheckbox.setSelected(false); // Uncheck notify
-            npcData.setNotifyOnLimit(false); // Update npcData to reflect unchecked state
-            plugin.updateOverlay();
-        } else {
-            npcData.setKillLimit((Integer) limitSpinner.getValue());
+        } else if ((Integer) limitSpinner.getValue() == 0) {
+            limitSpinner.setValue(10);
         }
+        updatingControls = false;
 
-        plugin.logger.updateNpcData(npcData);
-        updatePanelDirectly();
+        int limit = (Integer) limitSpinner.getValue();
+        updateNpcData(data -> {
+            data.setLimitSet(isChecked);
+            data.setKillLimit(limit);
+            if (!isChecked) {
+                data.setNotifyOnLimit(false);
+                data.resetKillCountForLimit();
+            }
+        });
     }
 
-    /**
-     * Refreshes the UI elements based on the current state of the npcData.
-     */
-    private void refreshUI()
-    {
-        setLimitCheckbox.setSelected(npcData.isLimitSet());
-        limitSpinner.setEnabled(npcData.isLimitSet());
-        notifyCheckbox.setEnabled(npcData.isLimitSet());
-        revalidate();
-        repaint();
+    private void updateNpcData(Consumer<NpcData> update) {
+        if (sessionId == plugin.getSessionId()) {
+            plugin.updateNpcData(npcData.getNpcName(), update);
+        }
+    }
+
+    public void setNpcMenu(JPopupMenu menu) {
+        setComponentPopupMenu(menu);
+        optionsPanel.setInheritsPopupMenu(true);
+        inheritContextMenu(this);
+        inheritContextMenu(optionsPanel);
+    }
+
+    private void inheritContextMenu(Container parent) {
+        for (Component child : parent.getComponents()) {
+            if (child instanceof JComponent) {
+                ((JComponent) child).setInheritsPopupMenu(true);
+            }
+            if (child instanceof Container) {
+                inheritContextMenu((Container) child);
+            }
+        }
     }
 
     /**
      * Disables or enables option controls based on whether the NPC is ignored.
      */
     private void updateOptionStateBasedOnIgnored() {
-        SwingUtilities.invokeLater(() -> {
-            boolean isIgnored = npcData.isIgnored();
-            setLimitCheckbox.setEnabled(!isIgnored);
-            limitSpinner.setEnabled(!isIgnored && npcData.isLimitSet());
-            notifyCheckbox.setEnabled(!isIgnored && npcData.isLimitSet());
+        boolean isIgnored = npcData.isIgnored();
+        setLimitCheckbox.setEnabled(!isIgnored);
+        limitSpinner.setEnabled(!isIgnored && npcData.isLimitSet());
+        notifyCheckbox.setEnabled(!isIgnored && npcData.isLimitSet());
 
-            setBackground(isIgnored ? new Color(50, 50, 50) : new Color(60, 60, 60));
-            toggleButton.setBackground(isIgnored ? new Color(50, 50, 50) : new Color(60, 60, 60));
-            toggleButton.setForeground(isIgnored ? Color.GRAY : new Color(200, 150, 0));
+        setBackground(isIgnored ? new Color(50, 50, 50) : new Color(60, 60, 60));
+        toggleButton.setBackground(isIgnored ? new Color(50, 50, 50) : new Color(60, 60, 60));
+        toggleButton.setForeground(isIgnored ? Color.GRAY : new Color(200, 150, 0));
 
-            revalidate();
-            repaint();
-        });
-    }
-
-    /**
-     * Updates the parent panel directly to reflect any changes made in this component.
-     */
-    private void updatePanelDirectly()
-    {
-        Container parent = getParent();
-        if (parent instanceof MonsterMonitorPanel) {
-            ((MonsterMonitorPanel) parent).updatePanel();
-        }
-    }
-
-    /**
-     * Returns the NpcData associated with this box.
-     *
-     * @return The NpcData object.
-     */
-    public NpcData getNpcData()
-    {
-        return npcData;
-    }
-
-    /**
-     * Checks if the dropdown options panel is currently visible.
-     *
-     * @return True if the dropdown is visible, otherwise false.
-     */
-    public boolean isDropdownVisible()
-    {
-        return optionsVisible;
     }
 
     /**
@@ -295,9 +258,25 @@ public class MonsterMonitorBox extends JPanel
      */
     public void setDropdownVisible(boolean visible)
     {
-        if (visible != optionsVisible)
-        {
-            toggleOptionsVisibility();
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> setDropdownVisible(visible));
+            return;
+        }
+        if (visible == dropdownVisible) {
+            return;
+        }
+        if (visible) {
+            add(optionsPanel, BorderLayout.SOUTH);
+        } else {
+            remove(optionsPanel);
+        }
+        dropdownVisible = visible;
+        toggleButton.setText(visible ? "▲" : "▼");
+        revalidate();
+        repaint();
+        if (getParent() != null) {
+            getParent().revalidate();
+            getParent().repaint();
         }
     }
 }
